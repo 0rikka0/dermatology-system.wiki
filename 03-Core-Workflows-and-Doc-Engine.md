@@ -1,4 +1,4 @@
-# 03. 核心工作流、文档引擎与 v7.3 查询架构
+# 03. 核心工作流、文档引擎与多维查询架构
 
 ## 1. REST API 契约全表 (`app/server.py`)
 
@@ -7,15 +7,15 @@
 | `GET /api/status` | 返回 `initialized`、`work_dir`、`today`、`config_history` 及单实例特征 `app_id="dermatology-system"`、`pid`；所有 `send_json()` 强制注入 `Cache-Control: no-cache, no-store, must-revalidate`、`Pragma: no-store`。 |
 | `POST /api/init` / `GET,POST /api/config` | 校验并创建工作区 5 大一级目录与 SQLite 库（兼容旧库自动迁移），更新 `config.json` 并按 MRU 记入 `config_old.json`（只读查询不写盘）。 |
 | `POST /api/system/export_log` & `/exit` | 导出 3000 条内存环形日志与 SQLite 只读统计到 `log/derm_debug_*.log`；`exit` 清理 `.server_runtime.json` 并优雅终止进程。 |
-| `GET/POST/PUT/DELETE /api/patients*` | 录入与修改查重拦截（`409`）；`PUT` 级联更新录入/输出/`待审核`/`重切`/`完成审核`/`免疫组化` 全层抬头并保护 `临床照片/`；`DELETE` 删前先库快照，回收站失效时抛 `409 confirm_permanent`。 |
-| `GET /api/patients/search` | **v7.3 升级**：支持 `pathology_diag`（`LEFT JOIN ihc_reports` 双诊断模糊查询）与四维正交过滤 `progress` × `review_status` × `ihc_status` × `ext_mod`（兼容旧 `archived` 参数）；启用 `ext_mod` 时传 `limit=None` 全盘挂载物理外改标记过滤后再截取前 300 条。 |
+| `GET/POST/PUT/DELETE /api/patients*` | 全写路径持 `patient_write_lock`（改号使用 `patient_write_locks(old, new)` 有序加锁防死锁，并发重复建档精确捕获 `IntegrityError` 返回 `409`）；`PUT` 级联更新录入/输出/`待审核`/`重切`/`完成审核`/`免疫组化` 全层抬头并保护 `临床照片/`；`POST /status` 严禁归档空白录入稿且对已归档病例非阻断标签调整保留第三层成品（A1）；`DELETE` 删前先库快照，回收站失效时抛 `409 confirm_permanent`。 |
+| `GET /api/patients/search` | **v7.3 / v8.0 升级**：支持 `pathology_diag`（`LEFT JOIN ihc_reports` 双诊断模糊查询）与四维正交过滤 `progress` × `review_status` × `ihc_status` × `ext_mod`（兼容旧 `archived` 参数）；接入 `build_work_dir_index` 与 `get_all_ihc_reports_map` 批量提速，启用 `ext_mod` 时传 `limit=None` 全盘挂载物理外改标记过滤后再截取前 300 条。 |
 | `GET /api/patients/<no>/paths` | 实时执行 `inspect_patient_doc_sync` 并经 `attach_sync_status_to_paths` 按 8 类角色映射标注外改目录与文件名，同时返回最新 `patient` 同步标记。 |
-| `POST /api/patients/<no>/sync_from_docx` | 外改同步枢纽：`action="forward"` 全量解析导入、`409 PATHOLOGY_NO_MISMATCH` 拦错、按三层级隔离同步；`action="reverse"` 先回收外改文件再按库覆盖。 |
-| `GET /api/patients/report_making` | **v7.0 正交双筛选**：`progress_filter`（`ALL`/`UNSAVED`/`SAVED_UNARCHIVED`/`REARCHIVE`/`ARCHIVED`/`EXTERNAL_MOD`）× `flag_filter`（`ALL`/`NORMAL`/`PENDING`/`RECUT`/`IHC`/`APPROVED`）。 |
-| `POST /api/reports/save` / `print` / `archive` / `batch_archive_*` | 写前探测文件锁及外改 `409` 拦截；`batch_archive_today` 归档今日常规/纯组化报告；`batch_archive_all` 复用 `_query_batch_archivable_patients` 跨日期归档全部已保存未归档、已审核未归档及需重归档报告（跳过未保存/待审/重切）。 |
-| `GET /api/reviews/list` & `POST /api/reviews/*` | `status_filter` 支持 `pending` / `recut` / `pending_all`（默认） / `approved_unarchived` / `approved_archived` / `all`；保存双向同步草稿且不覆写 `已归档报告/`；`approve` 清除待审与重切并记录 `review_completed_date`。 |
-| `GET /api/ihc/list` & `POST /api/ihc/*` | `status_filter` 支持 `not_created`（默认） / `created_unsaved` / `saved_unarchived` / `archived` / `all`；创建防静默覆盖（`409 IHC_DRAFT_EXISTS`）且记录独立 `ihc_created_date`；删除安全移入回收站不伤原报告。 |
-| `GET/POST /api/output/*` & `/api/signing/*` | 输出三栏支持 `include_rearchive`、`review_start_date/end_date`、`ihc_created_start_date/end_date`；三栏均支持 `batch_print` 按当前筛选条件批量打印首页；签名单同步生成 `.xlsx` + 无空行 `.docx`。 |
+| `POST /api/patients/<no>/sync_from_docx` | 持 `patient_write_lock` 的外改同步枢纽：`action="forward"` 全量解析导入、`409 PATHOLOGY_NO_MISMATCH` 拦错、按三层级隔离同步（严禁回退 `word_path` 归档）；`action="reverse"` 先回收外改文件再按库覆盖。 |
+| `GET /api/patients/report_making` | **v7.0 正交双筛选 + v8.0 批量索引**：`progress_filter`（`ALL`/`UNSAVED`/`SAVED_UNARCHIVED`/`REARCHIVE`/`ARCHIVED`/`EXTERNAL_MOD`）× `flag_filter`（`ALL`/`NORMAL`/`PENDING`/`RECUT`/`IHC`/`APPROVED`），复用 `build_work_dir_index` 毫秒级挂载全列表外改标记。 |
+| `POST /api/reports/save` / `print` / `archive` / `batch_archive_*` | 全写路径持 `patient_write_lock`（`print` 落盘后即释放患者锁，改由独立 `_PRINT_COM_LOCK` 串行打印）；写前探测文件锁及外改 `409` 拦截；`archive` 彻底禁止回退 `word_path` 空白录入稿，外部手工改名失配返回明确中文指引；`batch_archive_today` / `batch_archive_all` 逐例持锁复查（并发已被全数归档时安全返回 `200`）。 |
+| `GET /api/reviews/list` & `POST /api/reviews/*` | `status_filter` 支持 `pending` / `recut` / `pending_all`（默认） / `approved_unarchived` / `approved_archived` / `all`；写路径持 `patient_write_lock`（`print` 与 `_PRINT_COM_LOCK` 解耦）；保存双向同步草稿且不覆写 `已归档报告/`；`approve` 清除待审与重切并记录 `review_completed_date`。 |
+| `GET /api/ihc/list` & `POST /api/ihc/*` | `status_filter` 支持 `not_created`（默认） / `created_unsaved` / `saved_unarchived` / `archived` / `all`；写路径持 `patient_write_lock`（`print` 与 `_PRINT_COM_LOCK` 解耦）；创建防静默覆盖（`409 IHC_DRAFT_EXISTS`）且记录独立 `ihc_created_date`；**v8.0 统一 `archive` 必须 `ihc_saved == 1` 且草稿文件在盘**（外部改名明示指引）；删除安全移入回收站不伤原报告。 |
+| `GET/POST /api/output/*` & `/api/signing/*` | 输出三栏支持 `include_rearchive`、`review_start_date/end_date`、`ihc_created_start_date/end_date`；撤销归档/撤销审核均持 `patient_write_lock`；三栏 `batch_print` 与签名单打印经 `_PRINT_COM_LOCK` 串行执行首页打印；签名单同步生成 `.xlsx` + 无空行 `.docx`。 |
 
 ---
 
@@ -37,7 +37,7 @@
    - 自动选择 `图片数等于1.docx` / `图片数等于2.docx` / `图片数大于等于3.docx`，按送检部位名严格下沉对齐占位图与图注，清除多余 VML 线条；
    - 行距严格锁定 **15 磅** 并依据图数给出建议行数上限（1 图 `15/10`、2 图 `14/10`、3 图 `15/10`、4–6 图 `10/6`、7–9 图 `5/3`），第 2 页单独留存完整临床病史。
 2. **制表位签名行防溢出 (`_format_signature_paragraph`)**：使用 Word 左对齐 + 右对齐制表位，并根据 `report_doctor` / `review_doctor` 与日期总字符宽度动态微调字号（`12pt → 9pt`），彻底杜绝长姓名或合并字下签名折行溢至第 2 页。
-3. **原地局部更新保样式 (`update_docx_preserving_styles`)**：当图片未增删换位时，直接操作 OpenXML `<w:p>` / `<w:r>` 节点替换文本并保留医护人员手动添加的字体颜色、高亮标记、粗体以及 `w:commentRangeStart`/`End` 审阅批注锚点。
+3. **原地局部更新保样式与原子临时文件落盘 (`update_docx_preserving_styles`)**：当图片未增删换位时，直接操作 OpenXML `<w:p>` / `<w:r>` 节点替换文本并保留医护人员手动添加的字体颜色、高亮标记、粗体以及 `w:commentRangeStart`/`End` 审阅批注锚点；所有 Word 写入均先落盘至同目录隐藏临时文件 `.__derm_tmp_*`，写完确认后再经 `backup_before_overwrite()` 与 `atomic_replace_with_retry()` 原子替换，异常自动清理临时文件保护旧版不损毁。
 4. **全量逆向解析 (`app/doc_preview.py` · `extract_docx_details`)**：使用强引用 `cell._tc` 对合并单元格去重（避免 lxml `Cell` 包装对象在迭代中被 GC 回收引发的 `id()` 地址复用误判），精准提取 `tables[0]` 12 项字段、`tables[1]` 多位点、多行正文与签名日期。
 5. **领单参考手术日算法 (`app/signing_sheet_generator.py` · `get_surgery_date_bounds`)**：常规工作日提交默认标注前一日；若为 **周一提交**，自动向前回溯跨越周末展开覆盖 **上周五至周日** 手术窗口。
 

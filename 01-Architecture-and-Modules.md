@@ -8,7 +8,7 @@
 +-------------------------------------------------------------------------------+
 |                             用户操作界面 (本地 WebUI)                          |
 |  - HTML5 / CSS3：响应式 8 大工作区、护眼高对比配色、三栏输出、四维查询矩阵        |
-|  - Vanilla JavaScript：零外部 CDN、外改目录黄标定位、历史配置速选下拉、安全退出  |
+|  - Vanilla JavaScript：零外部 CDN、单患者保存衔接队列、未保存拦截、原生弹窗统一 |
 +-------------------------------------------------------------------------------+
                                         │ HTTP REST API (127.0.0.1:8765~8774)
                                         ▼
@@ -16,7 +16,7 @@
 |                       启动治理与后端应用服务层 (Python 3.8+)                    |
 |  - main.py + app/instance_lock.py：Win32 Mutex + .server_runtime.json + 探活   |
 |  - app/app_logger.py：3000 行内存环形日志 + 200 异常堆栈（按需/崩溃写 log/）    |
-|  - app/server.py：ThreadingHTTPServer (SO_EXCLUSIVEADDRUSE + no-store 响应)    |
+|  - app/server.py：ThreadingHTTPServer (按患者写锁 + 独立 COM 打印锁 + no-store) |
 +-------------------------------------------------------------------------------+
         │                               │                               │
         ▼                               ▼                               ▼
@@ -39,13 +39,13 @@
 | `app/app_logger.py` | 内存日志中心：`deque(maxlen=3000)` 运行输出 + `deque(maxlen=200)` 异常记录；`_TeedStream` 兼容 `pythonw.exe` `sys.stdout/stderr is None` 场景；挂载 `sys.excepthook` 与 `threading.excepthook`；提供 `export_debug_log()` 将配置、`config_old.json`、工作目录与只读 SQLite 统计导出至 `log/`。 |
 | `app/instance_lock.py` | 纯标准库单实例控制器：`acquire_instance_mutex`、`write_runtime_info`、`probe_instance`（强制 `urllib.request.ProxyHandler({})` 绕过 VPN/HTTP 代理）、`discover_running_instance`、`stop_running_instance`（支持 `python -m app.instance_lock --stop` 优雅停机与 `TerminateProcess` 兜底）。 |
 | `app/config.py` | 管理 `config.json`（工作目录、模板目录、默认医生、服务端口）与 `config_old.json` 既往配置记忆（`load_config_history` / `record_config_history`，按 MRU 去重保留最近 50 项，Windows 路径大小写归一化）。 |
-| `app/database.py` | SQLite 3（`WAL` + `synchronous=NORMAL` + `busy_timeout=15000`）双表访问层：旧库列迁移先于索引创建、20 份 `Connection.backup()` 快照轮转、`get_next_sequence_number` 分区取号、`mark_patient_approved` / `unapprove_patient`、独立 `ihc_reports` CRUD、`LEFT JOIN ihc_reports` 多维 `search_patients()` 检索。 |
-| `app/path_manager.py` | 工作区五目录管理、`_ensure_writable` 写锁探测、`backup_before_overwrite`、三层 Word SHA-256 指纹比对（`inspect_patient_doc_sync`、`ROLE_TO_PATH_KEY`、`attach_sync_status_to_paths`）、`distribute_docx_copy`、`_matches_patient_no` 主键唯一清理、`safe_delete_path` + `RecycleBinFailedError`。 |
-| `app/doc_generator.py` | `generate_patient_report` 与 `update_docx_preserving_styles`（基于 lxml 节点原地改写文本同时保留样式、高亮与 `w:commentRangeStart` 批注）、1–9 图模板占位填充与多余 VML 线条清除、`_format_signature_paragraph` 左右制表位 + `12pt → 9pt` 微缩签名对齐。 |
+| `app/database.py` | SQLite 3（`WAL` + `synchronous=NORMAL` + `busy_timeout=15000`）双表访问层：旧库列迁移先于索引创建、20 份 `Connection.backup()` 快照轮转、`get_next_sequence_number` 分区取号、`mark_patient_approved` / `unapprove_patient`、独立 `ihc_reports` CRUD、`get_all_ihc_reports_map()` 批量单次查询、`LEFT JOIN ihc_reports` 多维 `search_patients()` 检索。 |
+| `app/path_manager.py` | 工作区五目录管理、`_ensure_writable` 写锁探测、`backup_before_overwrite`、隐藏临时文件复制与退避重试替换（`atomic_copy2_with_backup` / `atomic_replace_with_retry`）、多报告批量扫盘索引（`build_work_dir_index`）、三层 Word SHA-256 指纹比对（`inspect_patient_doc_sync`、`ROLE_TO_PATH_KEY`、`attach_sync_status_to_paths`）、状态弹窗已归档成品保护（A1）、`distribute_docx_copy`、`_matches_patient_no` 主键唯一清理、`safe_delete_path` + `RecycleBinFailedError`。 |
+| `app/doc_generator.py` | `generate_patient_report` 与 `update_docx_preserving_styles`（基于 lxml 节点原地改写文本同时保留样式、高亮与 `w:commentRangeStart` 批注）、隐藏临时文件写完后经 `backup_before_overwrite` + `atomic_replace_with_retry` 原子落盘、1–9 图模板占位填充与多余 VML 线条清除、`_format_signature_paragraph` 左右制表位 + `12pt → 9pt` 微缩签名对齐。 |
 | `app/doc_preview.py` | A4 仿真双页 HTML 预览 `render_preview_html()`；`extract_docx_details()` 基于 `cell._tc` 强引用去重精准逆向解析 `tables[0]` 12 项字段、`tables[1]` 多部位、多行正文与签名日期。 |
 | `app/signing_sheet_generator.py` | 报告领取签名单生成器：同步输出 Excel（`.xlsx`）与无空行 Word（`.docx`），写入前执行 `backup_before_overwrite`；内置 `get_surgery_date_bounds`（周一提交自动跨越周末覆盖上周五至周日）。 |
 | `app/template_manager.py` | 加载解析 `文字模板/` 下 **249 篇**模板（普通 191 篇 + 免疫组化 58 篇），实现显微照片命名解析与“单图自动去序号 / 多图保留序号”诊断文本自动合成。 |
-| `app/server.py` | 原生 `ThreadingHTTPServer`（`allow_reuse_address = False` + `SO_EXCLUSIVEADDRUSE` + `handle_error` + `send_json` 注入 `Cache-Control: no-cache, no-store, must-revalidate`）；外改 `409 EXTERNAL_MODIFIED_CONFLICT`、病理号错配 `409 PATHOLOGY_NO_MISMATCH`、回收站失败 `409 confirm_permanent` 拦截及 Word/WPS COM 静默打印仅第 1 页。 |
+| `app/server.py` | 原生 `ThreadingHTTPServer`（`allow_reuse_address = False` + `SO_EXCLUSIVEADDRUSE` + `handle_error` + `send_json` 注入 `Cache-Control: no-cache, no-store, must-revalidate`）；按患者可重入写锁（`patient_write_lock` / `patient_write_locks`）与独立进程级 COM 打印锁（`_PRINT_COM_LOCK`）；严格成品归档强守卫（禁回退空白录入稿、IHC 未保存拦截、外部手工改名明示文案）；外改 `409 EXTERNAL_MODIFIED_CONFLICT`、病理号错配 `409 PATHOLOGY_NO_MISMATCH`、回收站失败 `409 confirm_permanent` 拦截及 Word/WPS COM 静默打印仅第 1 页。 |
 
 ---
 
@@ -61,7 +61,7 @@
   7. `🔍 病历综合查询`（`#tab-search`）
   8. `⚙️ 系统设置`（`#tab-settings`）
 - `web/css/style.css`：高对比度医疗视觉风格、三栏输出网格、状态色卡、`Word已外改` / 黄色外改目录卡片样式（`.path-item-external-mod` / `.btn-tbl-paths-ext`）、紧凑多列综合查询网格（`.search-dates-compact-row` / `.search-inputs-grid` / `.search-status-actions-row`）。
-- `web/js/app.js`：原生 DOM 事件驱动、统一日期快捷按钮绑定、双报告独立工作流、原生 `confirm()` 冲突向导与审后归档引导、多维查询复合徽标 `renderSearchRowStatusBadges()` 与防缓存刷新同步 `syncSearchRowExternalState()`。
+- `web/js/app.js`：原生 DOM 事件驱动、三工作区统一的单患者在途保存队列（`inFlightSaves` + `editVersion`/`source` 跨区隔离与外改导入暂停）、未保存改动硬拦截、全站原生 JS 弹窗统一（`alertError` / `confirm`）、异步请求序号防串图（`photoReqSeq`/`listReqSeq`）、保存后非破坏性刷新与防连点锁（`runWithButtonLock`），以及双报告独立工作流、多维查询复合徽标 `renderSearchRowStatusBadges()` 与防缓存刷新同步 `syncSearchRowExternalState()`。
 
 ---
 

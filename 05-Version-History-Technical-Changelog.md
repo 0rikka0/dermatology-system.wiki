@@ -1,6 +1,28 @@
-# 05. 全版本技术演进明细 (`v1.0` – `v7.3`)
+# 05. 全版本技术演进明细 (`v1.0` – `v8.0`)
 
 > 版本规范：自仓库开源首个版本 `v1.0` 起，**重大功能/架构迭代主版本号 `+1.0`，小规模增强、UI 优化与 Bug 修复次版本号 `+0.1`**。
+
+---
+
+## v8.0（2026-11-30）— 大型更新 (+1.0)
+**高并发归档防竞态架构、严格成品强守卫、原子覆写重试与多报告低配环境稳定性全面升级**
+- **后端按患者可重入写锁与 COM 打印解耦锁 (`app/server.py`)**：
+  - 建立 `_PATIENT_LOCKS` 与 `patient_write_lock(pathology_no)` / `patient_write_locks(old_no, new_no)`（规范化大写病理号、改号按字典序加锁防死锁），全面保护录入建档、信息修改、删除、保存、审核、归档、外改同步、状态修改及撤销全链路；并发重复建档精准捕获 `sqlite3.IntegrityError` 返回 `409`；
+  - 建立独立进程级 `_PRINT_COM_LOCK`，`/api/reports/print`、`/api/reviews/print`、`/api/ihc/print` 写盘后立即释放患者锁再进入 COM 串行打印，避免打印耗时拖死同患者归档与编辑；
+  - 批量归档（`_run_batch_archive`）逐例持锁复查，所有候选若在并发中均已归档完毕安全返回 `200`（修复空列表 `IndexError`）。
+- **全入口严格成品归档强守卫与免疫组化统一 (`app/server.py` & `app/path_manager.py`)**：
+  - 单份归档（`/api/reports/archive`）、综合查询状态修改（`/api/patients/<no>/status`）与外改同步彻底移除回退复制 `word_path`（`未归档报告/病理报告录入/` 空白初稿）的逻辑，强制严格以 `final_report_path` 成品为准；
+  - 免疫组化归档（`/api/ihc/archive`）与主报告归档统一强制校验 `ihc_saved == 1` 与草稿文件在盘，禁止归档未保存草稿；
+  - 外部手工重命名输出/组化草稿文件导致路径失配时，拒绝静默猜测并返回明确指引：`“若曾手工重命名输出文件，请先重新保存或在综合查询中同步”`；
+  - `sync_status_file_operations()` 增加已归档成品保护（A1）：当已归档病例（`old_arch == 1` & `new_arch == 1`）仅调整非阻断标签（如 `免疫组化`）时完整保留第三层成品归档不被上游旧草稿覆写。
+- **原子临时文件覆写与瞬时锁退避重试 (`app/doc_generator.py` & `app/path_manager.py`)**：
+  - Word 生成保存与文件归档/草稿分发（`atomic_copy2_with_backup`）均改为先写入同目录隐藏临时文件 `.__derm_tmp_*`，写完后再触发 `backup_before_overwrite()` 并通过 `atomic_replace_with_retry()`（短退避重试 5 次应对低性能主机杀毒软件/资源管理器瞬时占用）完成原子替换，异常自动清理临时文件保全旧档。
+- **多报告目录批量索引与批量组化查询 (`app/path_manager.py` & `app/database.py`)**：
+  - 新增 `build_work_dir_index(work_dir)` 一次性按病理号建立工作区 8 目录哈希索引供 `inspect_patient_doc_sync` / `_attach_sync_flags` 复用，并新增 `get_all_ihc_reports_map(db_path)` 替代 N+1 组化查询，将多报告列表扫描复杂度从 $O(N \times M)$ 降至 $O(N + M)$。
+- **前端无感衔接队列、未保存强拦截与原生弹窗统一 (`web/js/app.js` & `web/index.html`)**：
+  - 制作、审核、免疫组化三大工作区共享按患者隔离的 `inFlightSaves` 队列（记录 `snapVersion`、`source` 跨工作区隔离及重叠保存 Promise 串联），支持点击【保存】后顺滑点击【一键归档】/【完成审核】自动衔接等待落盘（若切走患者则按服务端状态判定，若在途保存执行了外改正向导入 `synced_forward` 则暂停归档弹窗核对）；
+  - 三区统一实施未保存改动硬拦截（含手动【重新读取照片】导致槽位或诊断变动时自动标脏）；
+  - 全站报错提示（`alertError`）与确认统一调用原生 JS `alert()`/`confirm()` 兼顾兼容性与低配性能；补全 `photoReqSeq` / `listReqSeq` 递增序号防快切串图、保存后 `syncEditor` 非破坏刷新以及 `runWithButtonLock` 防连点保护；同步更新静态脚本版本号至 `?v=2.16` 及全套文档与 7 页 SOP PDF 手册至 `v8.0`。
 
 ---
 
