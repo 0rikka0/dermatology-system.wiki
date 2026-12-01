@@ -15,7 +15,7 @@
 | `POST /api/reports/save` / `print` / `archive` / `batch_archive_*` | 全写路径持 `patient_write_lock`（`print` 落盘后即释放患者锁，改由独立 `_PRINT_COM_LOCK` 串行打印）；写前探测文件锁及外改 `409` 拦截；`archive` 彻底禁止回退 `word_path` 空白录入稿，外部手工改名失配返回明确中文指引；`batch_archive_today` / `batch_archive_all` 逐例持锁复查（并发已被全数归档时安全返回 `200`）。 |
 | `GET /api/reviews/list` & `POST /api/reviews/*` | `status_filter` 支持 `pending` / `recut` / `pending_all`（默认） / `approved_unarchived` / `approved_archived` / `all`；写路径持 `patient_write_lock`（`print` 与 `_PRINT_COM_LOCK` 解耦）；保存双向同步草稿且不覆写 `已归档报告/`；`approve` 清除待审与重切并记录 `review_completed_date`。 |
 | `GET /api/ihc/list` & `POST /api/ihc/*` | `status_filter` 支持 `not_created`（默认） / `created_unsaved` / `saved_unarchived` / `archived` / `all`；写路径持 `patient_write_lock`（`print` 与 `_PRINT_COM_LOCK` 解耦）；创建防静默覆盖（`409 IHC_DRAFT_EXISTS`）且记录独立 `ihc_created_date`；**v8.0 统一 `archive` 必须 `ihc_saved == 1` 且草稿文件在盘**（外部改名明示指引）；删除安全移入回收站不伤原报告。 |
-| `GET/POST /api/output/*` & `/api/signing/*` | 输出三栏支持 `include_rearchive`、`review_start_date/end_date`、`ihc_created_start_date/end_date`；撤销归档/撤销审核均持 `patient_write_lock`；三栏 `batch_print` 与签名单打印经 `_PRINT_COM_LOCK` 串行执行首页打印；签名单同步生成 `.xlsx` + 无空行 `.docx`。 |
+| `GET/POST /api/output/*` & `/api/signing/*` | 输出三栏支持 `include_rearchive`、`review_start_date/end_date`、`ihc_created_start_date/end_date`；撤销归档/撤销审核均持 `patient_write_lock`；**`batch_print`（v8.1 升级）** 逐例短暂持锁核查实时外改与输出文件，严格读取 `未归档报告\病理报告输出\`（常规/审核）或 `特殊患者归档\免疫组化\`（组化且 `ihc_saved == 1`），彻底移除 `archive_dir`/`archive_file` 与 `word_path` 兜底，任意一例命中外改返回 `409 PRINT_EXTERNAL_MODIFIED_BLOCKED`、缺失返回 `400 PRINT_SOURCE_MISSING` 整批中止，全通过后再经 `_PRINT_COM_LOCK` 串行打印第 1 页；签名单同步生成 `.xlsx` + 无空行 `.docx`。 |
 
 ---
 

@@ -1,6 +1,19 @@
-# 05. 全版本技术演进明细 (`v1.0` – `v8.0`)
+# 05. 全版本技术演进明细 (`v1.0` – `v8.1`)
 
 > 版本规范：自仓库开源首个版本 `v1.0` 起，**重大功能/架构迭代主版本号 `+1.0`，小规模增强、UI 优化与 Bug 修复次版本号 `+0.1`**。
+
+---
+
+## v8.1（2026-12-01）— 小型更新 (+0.1)
+**报告输出三栏统一输出草稿源打印、外改/网页未保存整批截断与去空白兜底**
+- **后端三栏打印口径统一与彻底去除兜底回退 (`app/server.py`)**：
+  - 重构 `POST /api/output/batch_print`：引入目录边界校验 `_is_docx_in_dir()`，左/中两栏（`regular` / `special`）严格仅读取 `未归档报告\病理报告输出\`（`final_report_path` 或 `get_final_report_path()`），右栏（`ihc`）统一由原读取 `已归档报告\*_免疫组化报告.docx` 调整为严格读取 `特殊患者归档\免疫组化\` 下的已保存草稿（`ihc_doc_path` 且要求 `ihc_created == 1` 与 `ihc_saved == 1`）；
+  - 彻底移除 `archive_dir`、`archive_file`、`find_patient_ihc_archive_path` 及 `patients.word_path`（`病理报告录入\` 空白初稿）兜底逻辑；任意一例输出文件缺失即在调用 `print_word_documents` 前整批截断（0 份送打），返回 `HTTP 400`（`code: "PRINT_SOURCE_MISSING"`）并列出患者明细与重保存/同步指引；
+  - 逐例在短暂持有 `patient_write_lock(p_no)` 期间调用 `inspect_patient_doc_sync()` 执行实时磁盘 SHA-256 核查（多例批量时复用 `build_work_dir_index`），常规/审核检出 `external_modified` 或组化检出 `ihc_external_modified` 时即整批截断返回 `HTTP 409`（`code: "PRINT_EXTERNAL_MODIFIED_BLOCKED"`），且保持 `print_word_documents` 在患者锁外经 `_PRINT_COM_LOCK` 串行执行。
+- **前端打印前网页未保存/外改双拦截与原生弹窗统一 (`web/js/app.js` & `web/index.html`)**：
+  - 为【患者信息录入】编辑态补齐脏状态追踪 `state.entryHasUnsavedChanges`（`patientForm` `input`/`change` 及图数切换标脏，进入/退出编辑与重置清零）；
+  - 新增 `collectUnsavedItemsForPrint()` 与 `guardOutputPrintBeforeSend()`，在【报告输出】三栏【一键打印列表中的所有报告】与单张卡片【打印第1页】触发前统一检查待打印列表是否命中制作/审核/免疫组化/录入编辑态未保存改动、`inFlightSaves` 在途保存或外改标志，任意一例命中即截断打印并调用原生 `alertError()`（`window.alert()`）逐例弹窗提示；
+  - 若后端实时返回 `PRINT_EXTERNAL_MODIFIED_BLOCKED`，前端原生弹窗报错后自动刷新对应输出列表展示最新外改徽标；更新 `#tab-output` 顶部说明与脚本版本后缀至 `?v=2.17`，同步升级全套文档与 7 页 SOP PDF 手册至 `v8.1`。
 
 ---
 

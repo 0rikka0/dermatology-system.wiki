@@ -45,7 +45,7 @@
 | `app/doc_preview.py` | A4 仿真双页 HTML 预览 `render_preview_html()`；`extract_docx_details()` 基于 `cell._tc` 强引用去重精准逆向解析 `tables[0]` 12 项字段、`tables[1]` 多部位、多行正文与签名日期。 |
 | `app/signing_sheet_generator.py` | 报告领取签名单生成器：同步输出 Excel（`.xlsx`）与无空行 Word（`.docx`），写入前执行 `backup_before_overwrite`；内置 `get_surgery_date_bounds`（周一提交自动跨越周末覆盖上周五至周日）。 |
 | `app/template_manager.py` | 加载解析 `文字模板/` 下 **249 篇**模板（普通 191 篇 + 免疫组化 58 篇），实现显微照片命名解析与“单图自动去序号 / 多图保留序号”诊断文本自动合成。 |
-| `app/server.py` | 原生 `ThreadingHTTPServer`（`allow_reuse_address = False` + `SO_EXCLUSIVEADDRUSE` + `handle_error` + `send_json` 注入 `Cache-Control: no-cache, no-store, must-revalidate`）；按患者可重入写锁（`patient_write_lock` / `patient_write_locks`）与独立进程级 COM 打印锁（`_PRINT_COM_LOCK`）；严格成品归档强守卫（禁回退空白录入稿、IHC 未保存拦截、外部手工改名明示文案）；外改 `409 EXTERNAL_MODIFIED_CONFLICT`、病理号错配 `409 PATHOLOGY_NO_MISMATCH`、回收站失败 `409 confirm_permanent` 拦截及 Word/WPS COM 静默打印仅第 1 页。 |
+| `app/server.py` | 原生 `ThreadingHTTPServer`（`allow_reuse_address = False` + `SO_EXCLUSIVEADDRUSE` + `handle_error` + `send_json` 注入 `Cache-Control: no-cache, no-store, must-revalidate`）；按患者可重入写锁（`patient_write_lock` / `patient_write_locks`）与独立进程级 COM 打印锁（`_PRINT_COM_LOCK`）；严格成品归档强守卫与报告输出三栏严格输出草稿打印守卫（`PRINT_EXTERNAL_MODIFIED_BLOCKED` / `PRINT_SOURCE_MISSING`，全面移除 `word_path` 与归档副本兜底）；外改 `409 EXTERNAL_MODIFIED_CONFLICT`、病理号错配 `409 PATHOLOGY_NO_MISMATCH`、回收站失败 `409 confirm_permanent` 拦截及 Word/WPS COM 静默打印仅第 1 页。 |
 
 ---
 
@@ -61,7 +61,7 @@
   7. `🔍 病历综合查询`（`#tab-search`）
   8. `⚙️ 系统设置`（`#tab-settings`）
 - `web/css/style.css`：高对比度医疗视觉风格、三栏输出网格、状态色卡、`Word已外改` / 黄色外改目录卡片样式（`.path-item-external-mod` / `.btn-tbl-paths-ext`）、紧凑多列综合查询网格（`.search-dates-compact-row` / `.search-inputs-grid` / `.search-status-actions-row`）。
-- `web/js/app.js`：原生 DOM 事件驱动、三工作区统一的单患者在途保存队列（`inFlightSaves` + `editVersion`/`source` 跨区隔离与外改导入暂停）、未保存改动硬拦截、全站原生 JS 弹窗统一（`alertError` / `confirm`）、异步请求序号防串图（`photoReqSeq`/`listReqSeq`）、保存后非破坏性刷新与防连点锁（`runWithButtonLock`），以及双报告独立工作流、多维查询复合徽标 `renderSearchRowStatusBadges()` 与防缓存刷新同步 `syncSearchRowExternalState()`。
+- `web/js/app.js`：原生 DOM 事件驱动、三工作区统一的单患者在途保存队列（`inFlightSaves` + `editVersion`/`source` 跨区隔离与外改导入暂停）、未保存改动硬拦截、报告输出打印前双端未保存/外改守卫（`collectUnsavedItemsForPrint` / `guardOutputPrintBeforeSend` / `entryHasUnsavedChanges`）、全站原生 JS 弹窗统一（`alertError` / `confirm`）、异步请求序号防串图（`photoReqSeq`/`listReqSeq`）、保存后非破坏性刷新与防连点锁（`runWithButtonLock`），以及双报告独立工作流、多维查询复合徽标 `renderSearchRowStatusBadges()` 与防缓存刷新同步 `syncSearchRowExternalState()`。
 
 ---
 
