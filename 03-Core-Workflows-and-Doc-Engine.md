@@ -5,7 +5,7 @@
 | 路由分组与端点 | 核心契约与行为细节 |
 | :--- | :--- |
 | `GET /api/status` | 返回 `initialized`、`work_dir`、`today`、`config_history` 及单实例特征 `app_id="dermatology-system"`、`pid`；所有 `send_json()` 强制注入 `Cache-Control: no-cache, no-store, must-revalidate`、`Pragma: no-store`。 |
-| `POST /api/init` / `GET,POST /api/config` | 校验并创建工作区 5 大一级目录与 SQLite 库（兼容旧库自动迁移），更新 `config.json` 并按 MRU 记入 `config_old.json`（只读查询不写盘）。 |
+| `POST /api/init` / `GET,POST /api/config` | 校验并创建工作区 5 大一级目录与 SQLite 库（兼容旧库自动迁移），更新 `config.json` 并按 MRU 记入 `config_old.json`（只读查询不写盘）；当后台有正在运行的导入/导出任务时切换 `work_dir` 自动返回 `HTTP 409` 拦截。 |
 | `POST /api/system/export_log` & `/exit` | 导出 3000 条内存环形日志与 SQLite 只读统计到 `log/derm_debug_*.log`；`exit` 清理 `.server_runtime.json` 并优雅终止进程。 |
 | `GET/POST/PUT/DELETE /api/patients*` | 全写路径持 `patient_write_lock`（改号使用 `patient_write_locks(old, new)` 有序加锁防死锁，并发重复建档精确捕获 `IntegrityError` 返回 `409`）；`PUT` 级联更新录入/输出/`待审核`/`重切`/`完成审核`/`免疫组化` 全层抬头并保护 `临床照片/`；`POST /status` 严禁归档空白录入稿且对已归档病例非阻断标签调整保留第三层成品（A1）；`DELETE` 删前先库快照，回收站失效时抛 `409 confirm_permanent`。 |
 | `GET /api/patients/search` | **v7.3 / v8.0 升级**：支持 `pathology_diag`（`LEFT JOIN ihc_reports` 双诊断模糊查询）与四维正交过滤 `progress` × `review_status` × `ihc_status` × `ext_mod`（兼容旧 `archived` 参数）；接入 `build_work_dir_index` 与 `get_all_ihc_reports_map` 批量提速，启用 `ext_mod` 时传 `limit=None` 全盘挂载物理外改标记过滤后再截取前 300 条。 |
@@ -16,6 +16,7 @@
 | `GET /api/reviews/list` & `POST /api/reviews/*` | `status_filter` 支持 `pending` / `recut` / `pending_all`（默认） / `approved_unarchived` / `approved_archived` / `all`；写路径持 `patient_write_lock`（`print` 与 `_PRINT_COM_LOCK` 解耦）；保存双向同步草稿且不覆写 `已归档报告/`；`approve` 清除待审与重切并记录 `review_completed_date`。 |
 | `GET /api/ihc/list` & `POST /api/ihc/*` | `status_filter` 支持 `not_created`（默认） / `created_unsaved` / `saved_unarchived` / `archived` / `all`；写路径持 `patient_write_lock`（`print` 与 `_PRINT_COM_LOCK` 解耦）；创建防静默覆盖（`409 IHC_DRAFT_EXISTS`）且记录独立 `ihc_created_date`；**v8.0 统一 `archive` 必须 `ihc_saved == 1` 且草稿文件在盘**（外部改名明示指引）；删除安全移入回收站不伤原报告。 |
 | `GET/POST /api/output/*` & `/api/signing/*` | 输出三栏支持 `include_rearchive`、`review_start_date/end_date`、`ihc_created_start_date/end_date`；撤销归档/撤销审核均持 `patient_write_lock`；**`batch_print`（v8.1 升级）** 逐例短暂持锁核查实时外改与输出文件，严格读取 `未归档报告\病理报告输出\`（常规/审核）或 `特殊患者归档\免疫组化\`（组化且 `ihc_saved == 1`），彻底移除 `archive_dir`/`archive_file` 与 `word_path` 兜底，任意一例命中外改返回 `409 PRINT_EXTERNAL_MODIFIED_BLOCKED`、缺失返回 `400 PRINT_SOURCE_MISSING` 整批中止，全通过后再经 `_PRINT_COM_LOCK` 串行打印第 1 页；签名单同步生成 `.xlsx` + 无空行 `.docx`。 |
+| `GET /api/transfer/task/<id>` & `POST /api/transfer/*` | **v8.2 患者数据导入导出接口群**：`/pick_folder`（互斥锁保护的 `.NET 2.0 FolderBrowserDialog` 原生置顶文件夹选择）；`/import/inspect`（只读校验工作目录结构、SQLite 完整性及文件命名一致性，不通过返 `400 IMPORT_VALIDATION_FAILED` 附分项原因与修复建议，通过返重合主键清单）；`/import/start`（原子单活锁启动后台合并，自动先创建 `pre_import` 数据库快照，支持 `overwrite`/`skip` 策略，返回 `overwritten_nos`）；`/export/preview`（按病理号送检日期统计匹配人数及预计包名）；`/export/start`（后台按送检日期打包便携库、去 `-wal/-shm` 并执行强制完整性自检，置为 `ready_to_save`）；`/export/finalize`（防嵌套进工作目录校验 + 跨盘按文件进度写入 + 校准绝对路径与 SHA-256 指纹 + `explorer /select` 高亮定位，异常自动清理半成品）；`/export/cancel`（中止并清理临时导出目录）；`/task/<id>`（实时查询百分比、阶段、滚动日志及结果）。 |
 
 ---
 

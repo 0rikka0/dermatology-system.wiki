@@ -92,13 +92,27 @@
    - **前端前置校验 (`collectUnsavedItemsForPrint` & `guardOutputPrintBeforeSend`)**：单条【打印第1页】与三栏【一键打印列表中的所有报告】执行前统一检查待打印列表是否命中【报告制作】、`reviewState`【报告审核】、`ihcState`【免疫组化】、`state.isEditMode && state.entryHasUnsavedChanges`【患者信息录入编辑态】的未保存修改或 `inFlightSaves` 在途保存，以及外改标志；命中即中止并以原生 `alert()` 逐例报错；
    - **后端实时权威校验**：`POST /api/output/batch_print` 逐例在短暂持有 `patient_write_lock(p_no)` 期间实时调用 `inspect_patient_doc_sync()` 核查磁盘 SHA-256 指纹（常规/审核检查 `external_modified`，组化检查 `ihc_external_modified`），任意一例命中即在调用 Word COM 前整批中止并返回 `HTTP 409`（`code: "PRINT_EXTERNAL_MODIFIED_BLOCKED"`），前端弹出原生 `alert()` 并自动刷新对应输出栏标出 `⚠️ Word已外改` 徽标。
 
+### 5.7 系统设置患者数据导入与导出一致性引擎（v8.2 新增）
+1. **三阶只读工作目录一致性强核验 (`validate_work_directory_consistency` & `inspect_external_database`)**：
+   - 全程严格只读（绝不向源目录调用 `os.makedirs` 或改写源库），预先拒绝与当前 `work_dir` 相同或互为上下级嵌套的目录（`is_same_or_nested_dir`）；
+   - **第一阶（目录结构）**：核验全部 11 项标准 `SUBDIRECTORIES` 与 `数据库\pathology.db` 齐全，防止误选子目录；
+   - **第二阶（数据库完整性）**：复制 `pathology.db` 及可选 `-wal`/`-shm` 至私密临时目录后运行 `PRAGMA quick_check`、核心表/列结构、非空唯一主键（含大小写冲突检测）及 `ihc_reports` 外键关联核验；
+   - **第三阶（库-文件命名一致性）**：建立 $O(N)$ 只读索引 `_build_readonly_transfer_index()`，核查每名患者在各托管目录的文件存在性、非 0 字节、单目录唯一性及 `{病理号}_{姓名}` 命名一致性（兼容姓名清洗后含下划线 `_`，严格忽略 `临床照片/` 与未登记杂项文件）；任一项不符均生成分项原因与具体修复建议，前端通过原生 JS `alert()` 明示阻断。
+2. **主键重合一次询问、安全覆盖清旧与路径/指纹校准**：
+   - 导入前若检测到目标库存在相同 `pathology_no`，仅通过原生 `confirm()` 统一询问一次：**确定** = 全部覆盖重合患者并导入不重合新患者，**取消** = 跳过重合患者、仅导入不重合新患者；
+   - 合并前自动调用 `backup_database(db_path, reason="pre_import")` 生成容灾快照；逐例持 `patient_write_lock(p_no)` 执行：覆盖场景先通过 `clean_patient_managed_files_for_overwrite()` 预检目标 `.docx` 写锁并将目标旧文件/旧目录全部安全移入回收站（严禁触碰 `临床照片/`），再通过 `copy_patient_artifacts_between_workdirs()` 复制源关联文件、重映射所有路径列与 `selected_images`（含特殊审核照片目录兜底）并重算新鲜 SHA-256 `doc_sync_meta`（杜绝导入后大面积误报 `Word已外改`）。
+3. **按送检日期便携导出、先自检后选址与并发防卡死护栏**：
+   - 导出端按 `pathology_no` 内提取的送检日期范围在 `%TEMP%` 按工作目录结构打包（自动排除 `临床照片/`），执行 `finalize_portable_database()` 彻底清除 `-wal`/`-shm` 并对导出包运行全量 `validate_work_directory_consistency()` 自检；
+   - 自检通过后经无 `tkinter` 依赖的纯 `.NET 2.0 FolderBrowserDialog`（不可见 `TopMost` 宿主窗体防止弹窗藏在浏览器后，兼容 Win7/10/11）让用户选址，拒绝保存进当前 `work_dir` 内部；跨盘逐文件写入并经 `remap_exported_db_paths_and_meta()` 校准目标绝对路径与 SHA-256 指纹，清理临时目录后调用 `explorer /select` 高亮定位导出目录（写入中断自动清理残留半成品）；
+   - 后台采用原子单活锁 `_try_create_transfer_task()` 并自动回收超时遗弃的 `ready_to_save` 临时目录；任务运行期间服务端 `HTTP 409` 拦截 `/api/init` 与 `/api/config` 切库、前端锁禁切库保存与退出程序按钮；前端以带 5 次网络瞬断容错的 350ms 轮询刷新进度条与滚动日志框（DOM 上限 200 行保低配流畅），导入完成后依据 `overwritten_nos` 自动刷新各工作区当前编辑态与录入自动排号。
+
 ---
 
-## 6. 29 大核心逻辑冲突消解摘要
+## 6. 30 大核心逻辑冲突消解摘要
 
 详细逐条剖析详见仓库文档 [`文档/系统逻辑设计与冲突梳理说明.md`](https://github.com/0rikka0/dermatology-system/blob/main/文档/系统逻辑设计与冲突梳理说明.md)，涵盖：
 
 - **冲突 1–9**：编号分区碰撞、双草稿与 `已归档报告/` 边界、改诊断后旧名残留、改名改号多路径与组化并存清理、审核医生/日期不一致、撤销归档保留审核完成态；
 - **冲突 10–18**：Windows `py_compile`/COM 打印参数兼容、防静默永删与 20 份热备快照、多开竞态与代理干扰探活、Word `~$` 锁与历史零误报、三层隔离与富文本保批注同步；
 - **冲突 19–24**：重切完审 `is_needs_recut` 残留与旧库先索引报错、全库跨日期一键归档越权与筛选膨胀、组化生成日与报告日混淆、综合查询缓存滞后与目录黄色定位、正常启停零日志落盘与 `config_old.json` 防污染，以及 **`v7.3` 综合查询纵向压缩、独立病理诊断检索与四维正交跨模块全态组合筛选**；
-- **冲突 25–29（v8.0 / v8.1 新增）**：低性能卡顿环境并发“保存 + 立即归档”误归空白录入稿根治、COM 打印阻塞与多报告重复扫盘提速、未保存归档（含免疫组化统一）/外部手工改名失配明示/状态弹窗 A1 成品保护、原子覆写与前端防竞态治理，以及 **`v8.1` 报告输出三栏统一输出草稿源打印、外改/网页未保存双端整批截断与去 `word_path` 兜底**。
+- **冲突 25–30（v8.0 / v8.1 / v8.2 新增）**：低性能卡顿环境并发“保存 + 立即归档”误归空白录入稿根治、COM 打印阻塞与多报告重复扫盘提速、未保存归档（含免疫组化统一）/外部手工改名失配明示/状态弹窗 A1 成品保护、原子覆写与前端防竞态治理、`v8.1` 报告输出三栏统一输出草稿源打印与外改/未保存整批截断去 `word_path` 兜底，以及 **`v8.2` 跨工作目录患者数据导入导出一致性核验、主键覆盖清旧与路径/SHA-256 校准、便携库 WAL 收口与低性能异步进度防假死治理**。

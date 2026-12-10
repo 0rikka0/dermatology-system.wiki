@@ -1,6 +1,26 @@
-# 05. 全版本技术演进明细 (`v1.0` – `v8.1`)
+# 05. 全版本技术演进明细 (`v1.0` – `v8.2`)
 
 > 版本规范：自仓库开源首个版本 `v1.0` 起，**重大功能/架构迭代主版本号 `+1.0`，小规模增强、UI 优化与 Bug 修复次版本号 `+0.1`**。
+
+---
+
+## v8.2（2026-12-10）— 小型更新 (+0.1)
+**系统设置新增患者数据导入/导出（跨工作目录合并、按送检日期打包与一致性强核验）**
+- **数据库外部只读核验、送检日期筛选与便携库收口 (`app/database.py`)**：
+  - 新增 `inspect_external_database(db_path)`：将源 `pathology.db` 及可选 `-wal`/`-shm` 拷贝至私密临时目录后执行只读 `PRAGMA quick_check`、核心主/副表必填列校验（`REQUIRED_PATIENT_COLUMNS` / `REQUIRED_IHC_COLUMNS`）、空主键/大小写重复病理号及 `ihc_reports` 孤立记录检查，并自动为旧版库回填 `ihc_saved` 与 `ihc_created_date_raw`；
+  - 新增 `extract_pathology_submission_date_raw()` 与 `get_patients_by_pathology_submission_date()` 按病理号内送检日期闭区间筛选导出患者及关联 `ihc_reports`；
+  - 新增 `upsert_imported_patient_record()` 原子合并写入主/副表（覆盖且无组化时同步清理旧 `ihc_reports` 行），以及 `finalize_portable_database()` 执行 `PRAGMA wal_checkpoint(TRUNCATE)` + `journal_mode=DELETE` 消除导出库 `-wal`/`-shm` 残留。
+- **工作目录一致性强核验与跨目录搬迁引擎 (`app/path_manager.py`)**：
+  - 新增 `is_same_or_nested_dir()`、严格只读 $O(N)$ 索引 `_build_readonly_transfer_index()` 与 `validate_work_directory_consistency()`：校验 11 项标准 `SUBDIRECTORIES`、数据库完整性及每名患者各托管目录文件存在性、非 0 字节、唯一性与 `{病理号}_{姓名}` 命名一致性（兼容姓名含下划线 `_`，严格排除 `临床照片/` 与未登记杂项文件），失败输出分项原因与具体修复建议；
+  - 新增 `clean_patient_managed_files_for_overwrite()`（覆盖前预检 `.docx` 写锁并将旧管理文件/目录安全移入回收站，绝不触碰 `临床照片/`）、`copy_patient_artifacts_between_workdirs()` 与 `remap_exported_db_paths_and_meta()`，完成路径列、`selected_images`（含审核目录照片兜底）与新鲜 SHA-256 `doc_sync_meta` 全量校准。
+- **异步任务调度、原生文件夹选择器与并发互锁 (`app/server.py`)**：
+  - 新增 `select_directory_dialog()`：基于纯 PowerShell + `.NET 2.0 System.Windows.Forms.FolderBrowserDialog` + 不可见 `TopMost` 宿主窗体与 UTF-8 临时文件通信（无 `tkinter` 依赖、兼容 Win7/10/11 且防弹窗被浏览器遮挡）；
+  - 新增原子任务单活锁 `_try_create_transfer_task()`、超时遗弃 `ready_to_save` 自动清理 `_prune_old_transfer_tasks()`，及 8 个接口：`GET /api/transfer/task/<id>`、`POST /api/transfer/pick_folder`、`/import/inspect`、`/import/start`（自动先做 `pre_import` 数据库快照，逐例持 `patient_write_lock` 合并并返回 `overwritten_nos`）、`/export/preview`、`/export/start`（打包命名 `导出目录_<导出日期>_<送检日期范围>` 并强制完整性自检）、`/export/finalize`（防嵌套进工作目录、跨盘进度写入、校准路径指纹、`explorer /select` 定位及异常清理半成品）、`/export/cancel`；
+  - 任务运行期间 `POST /api/init` 与 `POST /api/config` 切换工作目录自动返回 `HTTP 409` 拦截。
+- **前端进度看板、原生弹窗交互与文档/SOP 手册升级 (`web/` & `scripts/generate_manual_pdf.py`)**：
+  - `#tab-settings` 新增【患者数据导入与导出】卡片（含路径选择、一致性警示框、送检日期范围/快捷按钮、实时匹配人数与预计包名预览、百分比进度条与上限 200 行滚动任务日志框）；
+  - `web/js/app.js` 实现 `checkUnsavedBeforeTransfer()`、`pollTransferTaskUntil()`（350ms 轮询 + 5 次网络瞬断容错重试）、所有校验错误与主键重合一次询问统一原生 `alert()`/`confirm()`、任务期间锁禁切库保存与退出程序按钮，并在导入完成后依据 `overwritten_nos` 自动刷新各工作区当前编辑态与录入排号；资源版本递增至 `style.css?v=2.10` / `app.js?v=2.18`；
+  - 升级全套本地与开源文档至 `v8.2`（新增第 30 项冲突梳理），并在 `scripts/generate_manual_pdf.py` 编译的 8 页快速入门 SOP PDF 中专门单开第 7 页（**SOP-07 患者数据导入与导出专题页**），配全流程示意图并醒目强调导入目录与工作目录的一致性硬性要求。
 
 ---
 

@@ -7,6 +7,11 @@
   - `init_db()` 严格先完成 `patients` 与 `ihc_reports` 增量列迁移（检查 `PRAGMA table_info` 动态 `ALTER TABLE ... ADD COLUMN` 并执行必要历史数据回填），**全部列就绪后再执行 `CREATE INDEX IF NOT EXISTS`**；
   - 对历史上可能卡在 `review_status = '完成审核'` 但 `is_needs_recut = 1` 的老记录执行自动修复清零；
   - 为 `ihc_reports` 新增 `ihc_saved` 时，自动按 `archived IN (1, 2)` 或 `updated_at != created_at` 为老库回填 `ihc_saved = 1`，避免旧库数据被误判为未保存草稿。
+- **跨目录导入核验与导出便携库收口（v8.2 新增）**：
+  - `inspect_external_database(db_path)`：将外部 `pathology.db` 连同可选 `-wal` / `-shm` 副文件拷贝至私密临时目录后只读打开，绝不改动源盘（兼容只读 U 盘与未完全关闭的 WAL 快照）；依次执行 `PRAGMA quick_check`、主/副表必填列结构校验（`REQUIRED_PATIENT_COLUMNS` / `REQUIRED_IHC_COLUMNS`）、空主键与大小写冲突重号检测、以及 `ihc_reports` 孤立外键记录拦截，并为旧版库记录自动补齐 `ihc_saved` 与 `ihc_created_date_raw`；
+  - `extract_pathology_submission_date_raw(patient)` 与 `get_patients_by_pathology_submission_date(db_path, start_date, end_date)`：优先从 `pathology_no` 解析送检日期（仅在非标准病理号时回退 `submission_date_raw`），按闭区间精准匹配导出范围及关联 `ihc_reports`；
+  - `upsert_imported_patient_record(db_path, patient_dict, ihc_dict, replace_existing)`：按 `PATIENT_TABLE_COLUMNS` / `IHC_TABLE_COLUMNS` 原子执行 `INSERT OR REPLACE` / `INSERT OR IGNORE`（当覆盖导入的新记录无组化数据时同步清理目标库旧 `ihc_reports` 残余行，并规范化 `完成审核` 标志）；
+  - `finalize_portable_database(db_path)`：对导出库执行 `PRAGMA wal_checkpoint(TRUNCATE);` 与 `PRAGMA journal_mode = DELETE;`，确保所有记录彻底刷入单一 `pathology.db` 文件，交付后零 `-wal`/`-shm` 残留。
 
 ---
 
